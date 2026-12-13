@@ -332,8 +332,9 @@ If it is actionable and safe to do, perform the requested work or research.
 4. Handle your answer (interpretation or findings):
 4.a Preface all assistant-written content with a robot emoji (🤖).
 4.b If the note or task refers to a specific project, append it there, and within the daily note print a link to there.
-4.c If the note is not related to any project, write your answer after the quote
-4.d If the interpretation is the same as the quote, no answer is required.
+4.c If the note mentions Max or Zoe, append it to `Kids/Diary staging area.md` (under the date and child section), and within the daily note print a link to [[Kids/Diary staging area]].
+4.d If the note is not related to any project, write your answer after the quote
+4.e If the interpretation is the same as the quote, no answer is required.
 5. Finish the note with the trailing '---' divider).
 """
     logger.info("Invoking Hermes for event from %s...", source)
