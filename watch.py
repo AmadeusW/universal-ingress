@@ -345,11 +345,11 @@ If it is actionable and safe to do, perform the requested work or research.
             env["PATH"] = f"{user_bin}:{env.get('PATH', '')}"
 
         p = subprocess.run(
-            ["hermes", "chat", "-Q", "-s", "obsidian", "--query-file", "-"],
+            ["hermes", "chat", "-Q", "-s", "obsidian,codex-delegate", "--query-file", "-"],
             input=prompt,
             text=True,
             capture_output=True,
-            timeout=180,
+            timeout=600,
             env=env,
         )
         if p.returncode == 0:
