@@ -35,8 +35,8 @@ from typing import Any, Callable
 import websockets
 import yaml
 
-VAULT_ROOT = Path(os.path.expanduser("~/Documents/Deus"))
-CONFIG_PATH = VAULT_ROOT / "Setup" / "universal-ingress.json"
+CONFIG_RELATIVE_PATH = Path("Setup/universal-ingress.json")
+DEV_VARS_PATH = Path(__file__).resolve().with_name(".dev.vars")
 HERMES_ENV_PATH = Path(os.path.expanduser("~/.hermes/.env"))
 
 DEFAULT_PULL_ENDPOINT = "https://universal-ingress.operator-notes.workers.dev/pull"
@@ -45,14 +45,14 @@ PING_INTERVAL_SECONDS = 30
 MAX_BACKOFF_SECONDS = 60
 
 
-def load_env_token() -> str:
-    """Load UNIVERSAL_INGRESS_READ_TOKEN from os.environ or ~/.hermes/.env."""
-    token = os.environ.get("UNIVERSAL_INGRESS_READ_TOKEN")
-    if token:
-        return token.strip()
+def load_setting(name: str, env_path: Path) -> str | None:
+    """Read a watcher setting from the environment or the given vars file."""
+    value = os.environ.get(name, "").strip()
+    if value:
+        return value
 
-    if HERMES_ENV_PATH.exists():
-        for line in HERMES_ENV_PATH.read_text(encoding="utf-8").splitlines():
+    if env_path.exists():
+        for line in env_path.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
@@ -60,15 +60,15 @@ def load_env_token() -> str:
                 k, v = line.split("=", 1)
                 k = k.strip()
                 v = v.strip().strip('"').strip("'")
-                if k == "UNIVERSAL_INGRESS_READ_TOKEN":
-                    return v
+                if k == name:
+                    return v or None
 
-    raise RuntimeError("UNIVERSAL_INGRESS_READ_TOKEN is not set in environment or ~/.hermes/.env")
+    return None
 
 
-def load_config() -> dict[str, Any]:
+def load_config(config_path: Path) -> dict[str, Any]:
     """Read configuration from Setup/universal-ingress.json."""
-    if not CONFIG_PATH.exists():
+    if not config_path.exists():
         default_cfg = {
             "endpoint": DEFAULT_PULL_ENDPOINT,  # used by --once
             "watch_endpoint": DEFAULT_WATCH_ENDPOINT,
@@ -78,23 +78,23 @@ def load_config() -> dict[str, Any]:
             "log_file": "Setup/universal-ingress.log",
             "default_tags": ["ingress"],
         }
-        CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        CONFIG_PATH.write_text(json.dumps(default_cfg, indent=2) + "\n", encoding="utf-8")
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(json.dumps(default_cfg, indent=2) + "\n", encoding="utf-8")
         return default_cfg
 
-    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+    with open(config_path, "r", encoding="utf-8") as f:
         return json.load(f)
 
 
-def save_config(cfg: dict[str, Any]) -> None:
+def save_config(cfg: dict[str, Any], config_path: Path) -> None:
     """Save configuration and updated cursor to Setup/universal-ingress.json."""
-    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(config_path, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
         f.write("\n")
 
 
-def setup_logger(log_rel_path: str) -> logging.Logger:
+def setup_logger(vault_root: Path, log_rel_path: str) -> logging.Logger:
     logger = logging.getLogger("universal-ingress")
     logger.setLevel(logging.INFO)
     logger.handlers.clear()
@@ -105,7 +105,7 @@ def setup_logger(log_rel_path: str) -> logging.Logger:
     ch.setFormatter(formatter)
     logger.addHandler(ch)
 
-    log_file = VAULT_ROOT / log_rel_path
+    log_file = vault_root / log_rel_path
     log_file.parent.mkdir(parents=True, exist_ok=True)
     fh = logging.FileHandler(log_file, encoding="utf-8")
     fh.setFormatter(formatter)
@@ -127,12 +127,12 @@ def pull_events(endpoint: str, after_seq: int, token: str) -> list[dict[str, Any
         return data.get("events", [])
 
 
-def handle_event(event: dict[str, Any], cfg: dict[str, Any], logger: logging.Logger) -> None:
+def handle_event(event: dict[str, Any], cfg: dict[str, Any], logger: logging.Logger, vault_root: Path) -> None:
     """Integrate an event unless already handled. integrate_event advances the cursor."""
     seq = event.get("seq", 0)
     if seq <= int(cfg.get("last_seq", 0)):
         return  # delivery is at-least-once, so skip what we already handled
-    integrate_event(event, cfg, logger)
+    integrate_event(event, cfg, logger, vault_root)
 
 
 def extract_title(text: str, default: str = "Note") -> str:
@@ -181,7 +181,7 @@ def serialize_daily_note(fm: dict[str, Any], body: str) -> str:
     return "\n".join(fm_lines) + "\n" + body
 
 
-def integrate_event(event: dict[str, Any], cfg: dict[str, Any], logger: logging.Logger) -> None:
+def integrate_event(event: dict[str, Any], cfg: dict[str, Any], logger: logging.Logger, vault_root: Path) -> None:
     """Process a single event into attachment storage and daily note."""
     seq = event.get("seq")
     source = event.get("source", "ingress")
@@ -215,7 +215,7 @@ def integrate_event(event: dict[str, Any], cfg: dict[str, Any], logger: logging.
     logger.info("Processing seq=%s source=%s date=%s ts=%s", seq, source, date_str, folder_ts)
 
     # 1. Save raw attachment
-    att_dir = VAULT_ROOT / cfg.get("attachments_folder", "Daily/attachments") / folder_ts
+    att_dir = vault_root / cfg.get("attachments_folder", "Daily/attachments") / folder_ts
     att_dir.mkdir(parents=True, exist_ok=True)
     att_filename = f"{source}-{ext_id}.json"
     att_path = att_dir / att_filename
@@ -224,7 +224,7 @@ def integrate_event(event: dict[str, Any], cfg: dict[str, Any], logger: logging.
     logger.info("Saved raw event attachment to %s", att_path)
 
     # 2. Daily note path
-    daily_dir = VAULT_ROOT / cfg.get("daily_folder", "Daily")
+    daily_dir = vault_root / cfg.get("daily_folder", "Daily")
     daily_dir.mkdir(parents=True, exist_ok=True)
     daily_file = daily_dir / f"{date_str}.md"
 
@@ -301,7 +301,7 @@ def integrate_event(event: dict[str, Any], cfg: dict[str, Any], logger: logging.
     # Save cursor immediately after vault writes succeed
     if seq is not None and int(seq) > int(cfg.get("last_seq", 0)):
         cfg["last_seq"] = int(seq)
-        save_config(cfg)
+        save_config(cfg, vault_root / CONFIG_RELATIVE_PATH)
         logger.info("Updated cursor last_seq to %d", seq)
 
     if cfg.get("invoke_hermes", True):
@@ -405,18 +405,18 @@ async def keepalive(ws: websockets.ClientConnection, last_seen: list[float], log
             break
 
 
-async def process_events(queue: asyncio.Queue[dict[str, Any] | None], cfg: dict[str, Any], logger: logging.Logger) -> None:
+async def process_events(queue: asyncio.Queue[dict[str, Any] | None], cfg: dict[str, Any], logger: logging.Logger, vault_root: Path) -> None:
     """Handle queued events one at a time until a None sentinel arrives.
 
     Runs separately from the socket reader so a slow event (Hermes can take minutes)
     never stops us from reading pongs. handle_event runs in a thread to keep the loop free.
     """
     while (event := await queue.get()) is not None:
-        await asyncio.to_thread(handle_event, event, cfg, logger)
+        await asyncio.to_thread(handle_event, event, cfg, logger, vault_root)
 
 
 async def watch_once(
-    cfg: dict[str, Any], token: str, logger: logging.Logger, on_connected: Callable[[], None]
+    cfg: dict[str, Any], token: str, logger: logging.Logger, vault_root: Path, on_connected: Callable[[], None]
 ) -> None:
     """One connection: replay from the cursor, then handle events as they are pushed."""
     endpoint = cfg.get("watch_endpoint", DEFAULT_WATCH_ENDPOINT)
@@ -434,7 +434,7 @@ async def watch_once(
         on_connected()
         last_seen = [time.monotonic()]
         queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
-        worker = asyncio.create_task(process_events(queue, cfg, logger))
+        worker = asyncio.create_task(process_events(queue, cfg, logger, vault_root))
         # If the worker dies (an event failed to integrate), drop the connection so the error surfaces below.
         worker.add_done_callback(lambda _: asyncio.ensure_future(ws.close()))
         watchdogs = [
@@ -456,7 +456,7 @@ async def watch_once(
         await worker  # re-raises if an event failed
 
 
-def pull_once(cfg: dict[str, Any], token: str, logger: logging.Logger) -> None:
+def pull_once(cfg: dict[str, Any], token: str, logger: logging.Logger, vault_root: Path) -> None:
     """Fetch everything after last_seq with GET /pull, handle it, and return."""
     endpoint = cfg.get("endpoint", DEFAULT_PULL_ENDPOINT)
     last_seq = int(cfg.get("last_seq", 0))
@@ -465,10 +465,10 @@ def pull_once(cfg: dict[str, Any], token: str, logger: logging.Logger) -> None:
     events = pull_events(endpoint, last_seq, token)
     logger.info("Received %d new event(s)", len(events))
     for event in events:
-        handle_event(event, cfg, logger)
+        handle_event(event, cfg, logger, vault_root)
 
 
-async def watch_forever(cfg: dict[str, Any], token: str, logger: logging.Logger) -> None:
+async def watch_forever(cfg: dict[str, Any], token: str, logger: logging.Logger, vault_root: Path) -> None:
     backoff = 1
     connected_at: float | None = None
 
@@ -479,7 +479,7 @@ async def watch_forever(cfg: dict[str, Any], token: str, logger: logging.Logger)
     while True:
         connected_at = None
         try:
-            await watch_once(cfg, token, logger, mark_connected)
+            await watch_once(cfg, token, logger, vault_root, mark_connected)
             logger.warning("Connection closed")
         except Exception as e:
             logger.warning("Connection lost: %s", e)
@@ -497,14 +497,23 @@ def main() -> None:
     parser.add_argument("--once", action="store_true", help="pull new events once over HTTP and exit")
     args = parser.parse_args()
 
-    token = load_env_token()
-    cfg = load_config()
-    logger = setup_logger(cfg.get("log_file", "Setup/universal-ingress.log"))
+    vault_path = load_setting("VAULT_ROOT", DEV_VARS_PATH)
+    if not vault_path:
+        parser.error("set VAULT_ROOT in .dev.vars or the environment to the path of your Obsidian vault")
+    vault_root = Path(vault_path).expanduser()
+    if not vault_root.is_dir():
+        parser.error(f"VAULT_ROOT is not an existing directory: {vault_root}")
+
+    token = load_setting("UNIVERSAL_INGRESS_READ_TOKEN", HERMES_ENV_PATH)
+    if not token:
+        parser.error("set UNIVERSAL_INGRESS_READ_TOKEN in the environment or ~/.hermes/.env")
+    cfg = load_config(vault_root / CONFIG_RELATIVE_PATH)
+    logger = setup_logger(vault_root, cfg.get("log_file", "Setup/universal-ingress.log"))
 
     if args.once:
-        pull_once(cfg, token, logger)
+        pull_once(cfg, token, logger, vault_root)
     else:
-        asyncio.run(watch_forever(cfg, token, logger))
+        asyncio.run(watch_forever(cfg, token, logger, vault_root))
 
 
 if __name__ == "__main__":
